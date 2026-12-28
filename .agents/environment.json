@@ -1,0 +1,3 @@
+{
+  "install": "dotnet restore build48/diode.csproj && dotnet build build48/diode.csproj -c Release"
+}
