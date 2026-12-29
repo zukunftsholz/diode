@@ -5,13 +5,13 @@ All notable changes to diode are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0] - 2026-12-28
+## [0.1.0] - 2026-12-29
 
 Major size reduction, reliability fixes, and agent-friendly features while keeping the single-exe, zero-dependency, two-state design.
 
 ### Changed
 
-- Binary shrunk from `403,456 B` (394.0 KiB) to `89,600 B` (87.5 KiB, **-77.8%**) by rebuilding
+- Binary shrunk from `403,456 B` (394.0 KiB) to `90,112 B` (88.0 KiB, **-77.7%**) by rebuilding
   `assets/diode.ico` (372,526 B → 24,626 B, **-93.4%**) with hybrid DIB (16/24/32) + RGBA PNG (48)
   + 256-color indexed PNG (`PLTE+tRNS`, 256), eliminating duplicate `build48/diode.ico`, and disabling
   the superfluous `diode.exe.config` sidecar (`<GenerateSupportedRuntime>false</GenerateSupportedRuntime>`).
@@ -43,6 +43,8 @@ Major size reduction, reliability fixes, and agent-friendly features while keepi
 - Fixed `HICON` leak in `TrayIcon.Create` (`DestroyIcon` after clone), double-click toggle race, active display
   device filtering (`DISPLAY_DEVICE_ACTIVE`), WMI disposal, tooltip dangling `Ctrl+Alt+`, hotkey conflict reporting,
   `--diag` blocking popup when invoked from scripts/CI, and `IsAutoStart` executable path comparison.
+- Fixed Named Pipe IPC on Windows `.NET Framework 4.8` by switching to explicit UTF-8 byte-length framing
+  and `WaitForPipeDrain()` before `Disconnect()` (eliminating broken-pipe errors with `ReadToEnd()`).
 
 ## [0.0.1] - 2026-09-10
 
