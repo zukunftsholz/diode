@@ -1869,18 +1869,20 @@ namespace diode
                         server.WaitForConnection();
                         if (stopping) break;
 
-                        using (StreamReader reader = new StreamReader(server, utf8, false, 1024, true))
-                        using (StreamWriter writer = new StreamWriter(server, utf8, 1024, true))
+                        string cmd = IpcClient.ReadLineUtf8(server, 4096);
+                        if (cmd != null)
                         {
-                            string cmd = reader.ReadLine();
-                            IpcResponse resp = handler(cmd == null ? "" : cmd.Trim());
+                            IpcResponse resp = handler(cmd.Trim());
                             if (resp == null) resp = new IpcResponse(1, "empty response");
-                            writer.Write(resp.ExitCode.ToString(CultureInfo.InvariantCulture));
-                            writer.Write('\n');
-                            writer.Write(resp.Output);
-                            writer.Flush();
+                            byte[] body = utf8.GetBytes(resp.Output == null ? "" : resp.Output);
+                            byte[] header = utf8.GetBytes(
+                                resp.ExitCode.ToString(CultureInfo.InvariantCulture) + " " +
+                                body.Length.ToString(CultureInfo.InvariantCulture) + "\n");
+                            server.Write(header, 0, header.Length);
+                            if (body.Length > 0) server.Write(body, 0, body.Length);
+                            server.Flush();
+                            try { server.WaitForPipeDrain(); } catch { }
                         }
-                        try { server.Flush(); } catch { }
                         if (!stopping)
                         {
                             try { server.Disconnect(); }
@@ -1932,6 +1934,42 @@ namespace diode
 
     internal static class IpcClient
     {
+        internal static string ReadLineUtf8(Stream s, int maxBytes)
+        {
+            List<byte> bytes = new List<byte>();
+            while (true)
+            {
+                int b = s.ReadByte();
+                if (b < 0)
+                {
+                    if (bytes.Count == 0) return null;
+                    break;
+                }
+                if (b == '\n') break;
+                if (bytes.Count >= maxBytes)
+                    throw new IOException("ipc line too long");
+                bytes.Add((byte)b);
+            }
+            int len = bytes.Count;
+            if (len > 0 && bytes[len - 1] == '\r') len--;
+            if (len == 0) return "";
+            return new UTF8Encoding(false).GetString(bytes.ToArray(), 0, len);
+        }
+
+        internal static byte[] ReadExact(Stream s, int count)
+        {
+            if (count == 0) return new byte[0];
+            byte[] buf = new byte[count];
+            int off = 0;
+            while (off < count)
+            {
+                int n = s.Read(buf, off, count - off);
+                if (n <= 0) return null;
+                off += n;
+            }
+            return buf;
+        }
+
         public static bool TrySend(string pipeName, string command, int timeoutMs, out int exitCode, out string output)
         {
             exitCode = 1;
@@ -1945,27 +1983,33 @@ namespace diode
                     using (NamedPipeClientStream client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut))
                     {
                         client.Connect(timeoutMs);
-                        using (StreamWriter writer = new StreamWriter(client, utf8, 1024, true))
-                        using (StreamReader reader = new StreamReader(client, utf8, false, 1024, true))
+                        string req = (command == null ? "" : command).Replace('\r', ' ').Replace('\n', ' ') + "\n";
+                        byte[] reqBytes = utf8.GetBytes(req);
+                        client.Write(reqBytes, 0, reqBytes.Length);
+                        client.Flush();
+
+                        string header = ReadLineUtf8(client, 1024);
+                        if (header == null)
+                            throw new IOException("empty ipc response header");
+
+                        string[] parts = header.Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                        int parsedCode;
+                        int bodyLen;
+                        if (parts.Length != 2 ||
+                            !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedCode) ||
+                            !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out bodyLen) ||
+                            bodyLen < 0 || bodyLen > 4 * 1024 * 1024)
                         {
-                            writer.WriteLine(command == null ? "" : command);
-                            writer.Flush();
-                            string all = reader.ReadToEnd();
-                            int nl = all.IndexOf('\n');
-                            if (nl < 0)
-                            {
-                                int.TryParse(all.Trim(), out exitCode);
-                                output = "";
-                            }
-                            else
-                            {
-                                int parsed;
-                                if (int.TryParse(all.Substring(0, nl).Trim(), out parsed))
-                                    exitCode = parsed;
-                                output = all.Substring(nl + 1);
-                            }
-                            return true;
+                            return false;
                         }
+
+                        byte[] bodyBytes = ReadExact(client, bodyLen);
+                        if (bodyBytes == null)
+                            throw new IOException("truncated ipc response body");
+
+                        exitCode = parsedCode;
+                        output = bodyLen == 0 ? "" : utf8.GetString(bodyBytes);
+                        return true;
                     }
                 }
                 catch (TimeoutException)

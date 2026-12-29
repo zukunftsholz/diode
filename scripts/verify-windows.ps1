@@ -1,4 +1,4 @@
-# diode Windows 10/11 真机硬件验证脚本
+﻿# diode Windows 10/11 真机硬件验证脚本
 # 用法：powershell -ExecutionPolicy Bypass -File scripts\verify-windows.ps1
 # 验证项：体积检查、CLI、单实例 Named Pipe IPC、DDC/WMI/Gamma 状态、WDA_EXCLUDEFROMCAPTURE 截屏隐身黑幕
 
@@ -67,9 +67,11 @@ $trayProc = Start-Process -FilePath $ExePath -PassThru
 Start-Sleep -Milliseconds 1200
 
 try {
+    if ($trayProc.HasExited) { throw "托盘进程启动后意外退出: exit=$($trayProc.ExitCode)" }
     $st1 = Invoke-Diode @("--status", "--json")
     if ($st1.Code -ne 0) { throw "托盘运行后 --status --json 失败" }
     $obj1 = $st1.Out | ConvertFrom-Json
+    if ($obj1.hotKeyError -eq "托盘未运行") { throw "托盘已启动但未连上 IPC（回退到了离线状态查询）" }
     Write-Host "    IPC connected. HotKey=$($obj1.hotKey) Registered=$($obj1.hotKeyRegistered)"
 
     Write-Host "[5/6] Testing WDA_EXCLUDEFROMCAPTURE blackout capture invisibility..."

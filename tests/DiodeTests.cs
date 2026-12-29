@@ -489,25 +489,30 @@ internal static class DiodeTests
         Run("12. Named Pipe IpcServer + IpcClient round-trip", delegate
         {
             string pipe = "diode_test_pipe_" + Guid.NewGuid().ToString("N");
+            string diagText = "第一行\n显示器: 中文测试\n第三行";
             List<string> received = new List<string>();
             using (IpcServer srv = new IpcServer(pipe, delegate (string cmd)
             {
                 lock (received) { received.Add(cmd); }
                 if (cmd == "status --json") return new IpcResponse(0, "{\"ok\":true}");
+                if (cmd == "diag") return new IpcResponse(0, diagText);
+                if (cmd == "empty") return new IpcResponse(0, "");
                 return new IpcResponse(0, "ack:" + cmd);
             }))
             {
                 Thread.Sleep(50);
-                string[] cmds = new string[] { "dim", "bright", "toggle", "set 42", "status --json" };
+                string[] cmds = new string[] { "dim", "bright", "toggle", "set 42", "status --json", "diag", "empty" };
                 foreach (string c in cmds)
                 {
                     int ec; string outText;
                     bool ok = IpcClient.TrySend(pipe, c, 2000, out ec, out outText);
                     Assert(ok && ec == 0, "IPC round-trip failed for: " + c);
                     if (c == "status --json") AssertEq("{\"ok\":true}", outText, "status json payload");
+                    else if (c == "diag") AssertEq(diagText, outText, "diag multiline CJK payload");
+                    else if (c == "empty") AssertEq("", outText, "empty payload");
                     else AssertEq("ack:" + c, outText, "ack payload for " + c);
                 }
-                AssertEq(5, received.Count, "all 5 IPC commands received");
+                AssertEq(7, received.Count, "all 7 IPC commands received");
             }
         });
 
