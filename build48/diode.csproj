@@ -20,10 +20,10 @@
     <DebugType>none</DebugType>
     <!-- 版本号的唯一来源在 src/diode.cs 的 AppInfo.Version 与 assembly 特性里，
          这里只用于文件元数据，两者需保持一致。GenerateAssemblyInfo=false，故由源码声明。 -->
-    <Version>0.1.0</Version>
-    <AssemblyVersion>0.1.0.0</AssemblyVersion>
-    <FileVersion>0.1.0.0</FileVersion>
-    <InformationalVersion>0.1.0</InformationalVersion>
+    <Version>0.1.1</Version>
+    <AssemblyVersion>0.1.1.0</AssemblyVersion>
+    <FileVersion>0.1.1.0</FileVersion>
+    <InformationalVersion>0.1.1</InformationalVersion>
     <Product>diode</Product>
     <Description>One-click dim/brighten every monitor — simple as a diode</Description>
     <Copyright>Copyright (c) 2026 diode contributors</Copyright>

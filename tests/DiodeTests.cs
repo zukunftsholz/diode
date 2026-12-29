@@ -568,6 +568,40 @@ internal static class DiodeTests
             }
         });
 
+        Run("16. Rapid Toggle ignores stale/bouncing hardware readback when trustHardwareReadback=false", delegate
+        {
+            FakeBackend fb; FakeBlackout bo;
+            Reset(out fb, out bo);
+            MonItem wmi = new MonItem();
+            wmi.DeviceName = @"\\.\DISPLAY1";
+            wmi.Wmi = true;
+            wmi.Cur = 100;
+            wmi.Min = 0;
+            wmi.Max = 100;
+            fb.Monitors.Add(wmi);
+            int lastWmi = -1;
+            fb.OnSetWmi = delegate(MonItem m, int p, bool f) { lastWmi = p; return true; };
+
+            Config cfg = new Config();
+            ApplyResult r1 = Bright.Toggle(cfg, false, false);
+            AssertEq(0, r1.TargetPercent, "first toggle goes dark (0)");
+            AssertEq(0, lastWmi, "first toggle writes WMI=0");
+            Assert(r1.IsDark, "first toggle sets IsDark=true");
+
+            // 模拟 Windows ACPI/WMI 瞬时回弹仍报 100：在稳定窗口内应按状态翻转到 100 而非卡在 0
+            wmi.Cur = 100;
+            ApplyResult r2 = Bright.Toggle(cfg, true, false);
+            AssertEq(100, r2.TargetPercent, "rapid second toggle ignores bouncing WMI=100 and brightens to 100");
+            AssertEq(100, lastWmi, "second toggle writes WMI=100");
+            Assert(!r2.IsDark, "second toggle sets IsDark=false");
+
+            // 超过稳定窗口后重新信任硬件回读（例如外部改到了 100）
+            ApplyResult r3 = Bright.Toggle(cfg, true, true);
+            AssertEq(0, r3.TargetPercent, "settled toggle trusts hardware readback=100 and dims to 0");
+            AssertEq(0, lastWmi, "third toggle writes WMI=0");
+            Assert(r3.IsDark, "third toggle sets IsDark=true");
+        });
+
         Console.WriteLine();
         Console.WriteLine("Summary: " + passed + " passed, " + failed + " failed");
         return failed == 0 ? 0 : 1;

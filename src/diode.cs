@@ -25,9 +25,9 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("diode contributors")]
 [assembly: AssemblyDescription("One click: every monitor to darkest. Another: back to brightest.")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 diode contributors")]
-[assembly: AssemblyVersion("0.1.0.0")]
-[assembly: AssemblyFileVersion("0.1.0.0")]
-[assembly: AssemblyInformationalVersion("0.1.0")]
+[assembly: AssemblyVersion("0.1.1.0")]
+[assembly: AssemblyFileVersion("0.1.1.0")]
+[assembly: AssemblyInformationalVersion("0.1.1")]
 [assembly: InternalsVisibleTo("diode.Tests")]
 
 namespace diode
@@ -35,7 +35,7 @@ namespace diode
     // 版本号唯一来源：改这里，然后同步 build48/diode.csproj、CHANGELOG.md 与 README
     internal static class AppInfo
     {
-        public const string Version = "0.1.0";
+        public const string Version = "0.1.1";
     }
 
     internal static class Platform
@@ -1008,10 +1008,15 @@ namespace diode
         // 单次枚举完成「读取当前亮度 -> 决定方向 -> 应用新亮度 -> 释放句柄」
         public static ApplyResult Toggle(Config cfg, bool lastIsDark)
         {
+            return Toggle(cfg, lastIsDark, true);
+        }
+
+        public static ApplyResult Toggle(Config cfg, bool lastIsDark, bool trustHardwareReadback)
+        {
             List<MonItem> mons = Backend.Enumerate();
             try
             {
-                int cur = CurrentPercent(mons);
+                int cur = trustHardwareReadback ? CurrentPercent(mons) : -1;
                 int mid = (cfg.Dim + cfg.Bright) / 2;
                 bool goDark = cur < 0 ? !lastIsDark : (cur > mid);
                 int target = goDark ? cfg.Dim : cfg.Bright;
@@ -2080,7 +2085,13 @@ namespace diode
         private ToolStripMenuItem miBlackoutOff;
 
         private bool isDark = false;
+        private bool hasApplied = false;
+        private long lastActionTick = 0;
         private bool busy = false;
+        private bool hasPending = false;
+        private string pendingMode = null;
+        private int pendingPercent = 0;
+        private const long HardwareSettleMs = 1500;
         private bool hotKeyOk = false;
         private string hotKeyError = "";
         private bool emergencyHotKeyRegistered = false;
@@ -2113,8 +2124,10 @@ namespace diode
             ni.Icon = TrayIcon.Create(false);
             ni.ContextMenuStrip = BuildMenu();
             ni.Visible = true;
-            // 仅监听 MouseClick，避免双击导致连续切换竞态
+            // 同时监听 MouseClick 和 MouseDoubleClick（在 NotifyIcon 中两者互斥），
+            // 防止 500ms 双击窗口内的第二次点击被吞掉
             ni.MouseClick += OnIconClick;
+            ni.MouseDoubleClick += OnIconClick;
 
             RegisterHot(true);
             RefreshTip();
@@ -2292,8 +2305,16 @@ namespace diode
                     {
                         Config c = GetConfig();
                         bool dark = cur <= (c.Dim + c.Bright) / 2;
-                        lock (sync) { isDark = dark; }
-                        if (form != null && !form.IsDisposed)
+                        bool updated = false;
+                        lock (sync)
+                        {
+                            if (!hasApplied)
+                            {
+                                isDark = dark;
+                                updated = true;
+                            }
+                        }
+                        if (updated && form != null && !form.IsDisposed)
                         {
                             form.BeginInvoke(new MethodInvoker(delegate { SetIcon(dark); }));
                         }
@@ -2425,37 +2446,151 @@ namespace diode
             if (e.Button == MouseButtons.Left) Toggle();
         }
 
+        private bool ShouldTrustHardwareReadback()
+        {
+            if (!hasApplied) return true;
+            long freq = System.Diagnostics.Stopwatch.Frequency;
+            if (freq <= 0) return false;
+            long elapsedMs = (System.Diagnostics.Stopwatch.GetTimestamp() - lastActionTick) * 1000L / freq;
+            return elapsedMs < 0 || elapsedMs >= HardwareSettleMs;
+        }
+
         private void Toggle()
         {
-            ThreadPool.QueueUserWorkItem(delegate { ExecuteAction("toggle", 0); });
+            EnqueueInteractive("toggle", 0);
         }
 
         private void Apply(int percent)
         {
-            ThreadPool.QueueUserWorkItem(delegate { ExecuteAction("set", percent); });
+            EnqueueInteractive("set", percent);
+        }
+
+        private void EnqueueInteractive(string mode, int percent)
+        {
+            lock (sync)
+            {
+                if (busy)
+                {
+                    hasPending = true;
+                    pendingMode = mode;
+                    pendingPercent = percent;
+                    return;
+                }
+                busy = true;
+            }
+            ThreadPool.QueueUserWorkItem(delegate { RunActionLoop(mode, percent); });
+        }
+
+        private void RunActionLoop(string initialMode, int initialPercent)
+        {
+            string curMode = initialMode;
+            int curPercent = initialPercent;
+            try
+            {
+                while (true)
+                {
+                    RunSingleAction(curMode, curPercent);
+                    lock (sync)
+                    {
+                        if (!hasPending)
+                        {
+                            busy = false;
+                            Monitor.PulseAll(sync);
+                            return;
+                        }
+                        curMode = pendingMode;
+                        curPercent = pendingPercent;
+                        hasPending = false;
+                    }
+                }
+            }
+            finally
+            {
+                lock (sync)
+                {
+                    if (busy)
+                    {
+                        busy = false;
+                        Monitor.PulseAll(sync);
+                    }
+                }
+            }
         }
 
         private IpcResponse ExecuteAction(string mode, int percent)
         {
+            long deadlineFreq = System.Diagnostics.Stopwatch.Frequency;
+            long startTick = System.Diagnostics.Stopwatch.GetTimestamp();
             lock (sync)
             {
-                if (busy) return new IpcResponse(0, "busy");
+                while (busy)
+                {
+                    long elapsedMs = deadlineFreq > 0
+                        ? (System.Diagnostics.Stopwatch.GetTimestamp() - startTick) * 1000L / deadlineFreq
+                        : 2000;
+                    int remain = (int)(2000 - elapsedMs);
+                    if (remain <= 0) return new IpcResponse(0, "busy");
+                    Monitor.Wait(sync, remain);
+                }
                 busy = true;
             }
+            try
+            {
+                return RunSingleAction(mode, percent);
+            }
+            finally
+            {
+                string nextMode = null;
+                int nextPercent = 0;
+                bool startNext = false;
+                lock (sync)
+                {
+                    if (hasPending)
+                    {
+                        nextMode = pendingMode;
+                        nextPercent = pendingPercent;
+                        hasPending = false;
+                        startNext = true;
+                    }
+                    else
+                    {
+                        busy = false;
+                        Monitor.PulseAll(sync);
+                    }
+                }
+                if (startNext)
+                {
+                    ThreadPool.QueueUserWorkItem(delegate { RunActionLoop(nextMode, nextPercent); });
+                }
+            }
+        }
+
+        private IpcResponse RunSingleAction(string mode, int percent)
+        {
             try
             {
                 ReloadConfigIfChanged(false);
                 Config c = GetConfig();
                 bool prevDark;
-                lock (sync) { prevDark = isDark; }
+                bool trustHw;
+                lock (sync)
+                {
+                    prevDark = isDark;
+                    trustHw = ShouldTrustHardwareReadback();
+                }
 
                 ApplyResult res;
                 if (mode == "toggle")
-                    res = Bright.Toggle(c, prevDark);
+                    res = Bright.Toggle(c, prevDark, trustHw);
                 else
                     res = Bright.SetAll(percent, c);
 
-                lock (sync) { isDark = res.IsDark; }
+                lock (sync)
+                {
+                    isDark = res.IsDark;
+                    hasApplied = true;
+                    lastActionTick = System.Diagnostics.Stopwatch.GetTimestamp();
+                }
 
                 if (form != null && !form.IsDisposed)
                 {
@@ -2491,10 +2626,6 @@ namespace diode
                     catch { }
                 }
                 return new IpcResponse(1, ex.Message + Environment.NewLine);
-            }
-            finally
-            {
-                lock (sync) { busy = false; }
             }
         }
 
@@ -2577,6 +2708,7 @@ namespace diode
         {
             if (e.Mode == PowerModes.Resume)
             {
+                lock (sync) { hasApplied = false; }
                 RefreshIcon();
                 RefreshTip();
                 SyncInitialBrightnessAsync();

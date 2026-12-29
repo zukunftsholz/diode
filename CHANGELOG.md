@@ -5,6 +5,28 @@ All notable changes to diode are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-30
+
+Reliability fix for intermittent no-op cycles when toggling brightness rapidly.
+
+### Fixed
+
+- Added a 1.5s hardware settling window (`HardwareSettleMs = 1500`) after each apply so rapid toggles
+  flip deterministically against the last commanded state instead of trusting bouncing ACPI/WMI or
+  slow DDC/CI readback (`WmiMonitorBrightness.CurrentBrightness` observed bouncing back to old value
+  for ~350ms on Windows 11).
+- Subscribed both `NotifyIcon.MouseClick` and `NotifyIcon.MouseDoubleClick` (mutually exclusive in
+  WinForms) so rapid 2nd left-clicks inside the 500ms double-click window are no longer dropped.
+- Replaced drop-on-busy handling with 1-slot pending coalescing for interactive triggers and up to
+  2000ms wait for IPC callers (`--dim`, `--bright`, `--toggle`, `--set`).
+- Prevented startup async brightness probe from overwriting an early toggle, and reset the settling
+  guard on `PowerModes.Resume`.
+- Added unit test #16 covering stale/bouncing WMI readback during rapid toggles.
+
+### Changed
+
+- Binary size is `91,648 B` (89.5 KiB, still under 90 KiB).
+
 ## [0.1.0] - 2026-12-29
 
 Major size reduction, reliability fixes, and agent-friendly features while keeping the single-exe, zero-dependency, two-state design.
