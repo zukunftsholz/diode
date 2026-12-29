@@ -5,6 +5,45 @@ All notable changes to diode are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0] - 2026-12-28
+
+Major size reduction, reliability fixes, and agent-friendly features while keeping the single-exe, zero-dependency, two-state design.
+
+### Changed
+
+- Binary shrunk from `403,456 B` (394.0 KiB) to `89,600 B` (87.5 KiB, **-77.8%**) by rebuilding
+  `assets/diode.ico` (372,526 B → 24,626 B, **-93.4%**) with hybrid DIB (16/24/32) + RGBA PNG (48)
+  + 256-color indexed PNG (`PLTE+tRNS`, 256), eliminating duplicate `build48/diode.ico`, and disabling
+  the superfluous `diode.exe.config` sidecar (`<GenerateSupportedRuntime>false</GenerateSupportedRuntime>`).
+- Pinned `<LangVersion>5</LangVersion>` in `build48/diode.csproj` so `src/diode.cs` remains strictly
+  compatible with stock Windows built-in `csc.exe`, and added `/r:System.Core.dll` to `build.bat`.
+- Default tray notification mode changed to `Notify=error` so dimming no longer flashes a bright toast.
+
+### Added
+
+- Fourth control path: capture-invisible blackout overlay (`WDA_EXCLUDEFROMCAPTURE`) via `Blackout=auto|always|off`
+  and tray submenu, with an automatic emergency `Ctrl+Alt+B` wake guard if blackout activates without a hotkey.
+- Opt-in DDC/CI contrast-to-zero (`DdcContrast=1`, `VCP 0x12`) with restore and power-off (`DdcPowerOff=1`, `VCP 0xD6`).
+- Single-instance Named Pipe IPC routing CLI commands (`--dim`, `--bright`, `--toggle`, `--set <0-100>`,
+  `--blackout <on|off|toggle>`, `--status [--json]`, `--diag [--gui|silent]`, `--help`) through the resident tray.
+- Flexible hotkey syntax in `HotKey` (single key defaults to `Ctrl+Alt+<key>`, or full combo like `Win+Shift+F12`).
+- Automatic fallback to `%APPDATA%\diode\config.ini` when `diode.exe` sits in a read-only directory.
+- `SessionEnding` cleanup (hides blackout, restores Gamma & contrast) and `PowerModeChanged` resume refresh.
+- Automated verification suite (`tests/verify_binary.py`, `tests/diode.Tests.csproj` with 15 unit/IPC tests)
+  and Windows hardware verification script (`scripts/verify-windows.ps1`).
+
+### Fixed
+
+- Fixed icon generator hardcoding `alpha=255` on downscaled corners (now 4×4 supersampled premultiplied alpha
+  with transparent corners and valid 1-bit DIB AND masks).
+- Fixed self-canceling Gamma fallback bug where read-ok/write-fail DDC monitors immediately undid `SetGamma`.
+- Fixed Gamma dimming/restoration destroying color calibration and night light (now scales and restores saved LUT).
+- Fixed missing `config.ini` hot-reload (`FileSystemWatcher` + mtime detection now updates labels and hotkeys live).
+- Fixed double-enumeration on toggle (single pass), added parallel multi-monitor execution and transient DDC retry.
+- Fixed `HICON` leak in `TrayIcon.Create` (`DestroyIcon` after clone), double-click toggle race, active display
+  device filtering (`DISPLAY_DEVICE_ACTIVE`), WMI disposal, tooltip dangling `Ctrl+Alt+`, hotkey conflict reporting,
+  `--diag` blocking popup when invoked from scripts/CI, and `IsAutoStart` executable path comparison.
+
 ## [0.0.1] - 2026-09-10
 
 First public release.

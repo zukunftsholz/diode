@@ -4,7 +4,7 @@ title diode builder
 set "DIR=%~dp0"
 set "SRC=%DIR%src\diode.cs"
 set "PROJDIR=%DIR%build48"
-set "ICO=%PROJDIR%\diode.ico"
+set "ICO=%DIR%assets\diode.ico"
 set "MANIFEST=%PROJDIR%\app.manifest"
 set "OUT=%DIR%diode.exe"
 
@@ -27,7 +27,7 @@ if exist "%CSC%" (
   if exist "%MANIFEST%" set "MANIFEST_ARG=/win32manifest:"%MANIFEST%""
   "%CSC%" /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 ^
     /out:"%OUT%" /win32icon:"%ICO%" %MANIFEST_ARG% ^
-    /r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Management.dll ^
+    /r:System.dll /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Management.dll ^
     "%SRC%"
   if errorlevel 1 goto fail
   goto ok
