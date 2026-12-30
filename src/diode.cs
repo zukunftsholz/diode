@@ -25,9 +25,9 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("diode contributors")]
 [assembly: AssemblyDescription("One click: every monitor to darkest. Another: back to brightest.")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 diode contributors")]
-[assembly: AssemblyVersion("0.1.1.0")]
-[assembly: AssemblyFileVersion("0.1.1.0")]
-[assembly: AssemblyInformationalVersion("0.1.1")]
+[assembly: AssemblyVersion("0.1.2.0")]
+[assembly: AssemblyFileVersion("0.1.2.0")]
+[assembly: AssemblyInformationalVersion("0.1.2")]
 [assembly: InternalsVisibleTo("diode.Tests")]
 
 namespace diode
@@ -35,7 +35,7 @@ namespace diode
     // 版本号唯一来源：改这里，然后同步 build48/diode.csproj、CHANGELOG.md 与 README
     internal static class AppInfo
     {
-        public const string Version = "0.1.1";
+        public const string Version = "0.1.2";
     }
 
     internal static class Platform
@@ -164,6 +164,37 @@ namespace diode
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool AttachConsole(int dwProcessId);
         public const int ATTACH_PARENT_PROCESS = -1;
+
+        [DllImport("powrprof.dll")]
+        public static extern uint PowerGetActiveScheme(IntPtr userRootPowerKey, out IntPtr activePolicyGuid);
+        [DllImport("powrprof.dll")]
+        public static extern uint PowerReadACValueIndex(IntPtr rootPowerKey, ref Guid schemeGuid, ref Guid subGroupGuid, ref Guid settingGuid, out uint acValueIndex);
+        [DllImport("powrprof.dll")]
+        public static extern uint PowerReadDCValueIndex(IntPtr rootPowerKey, ref Guid schemeGuid, ref Guid subGroupGuid, ref Guid settingGuid, out uint dcValueIndex);
+        [DllImport("powrprof.dll")]
+        public static extern uint PowerWriteACValueIndex(IntPtr rootPowerKey, ref Guid schemeGuid, ref Guid subGroupGuid, ref Guid settingGuid, uint acValueIndex);
+        [DllImport("powrprof.dll")]
+        public static extern uint PowerWriteDCValueIndex(IntPtr rootPowerKey, ref Guid schemeGuid, ref Guid subGroupGuid, ref Guid settingGuid, uint dcValueIndex);
+        [DllImport("powrprof.dll")]
+        public static extern uint PowerSetActiveScheme(IntPtr userRootPowerKey, ref Guid schemeGuid);
+        [DllImport("kernel32.dll")]
+        public static extern IntPtr LocalFree(IntPtr hMem);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SYSTEM_POWER_STATUS
+        {
+            public byte ACLineStatus;
+            public byte BatteryFlag;
+            public byte BatteryLifePercent;
+            public byte SystemStatusFlag;
+            public int BatteryLifeTime;
+            public int BatteryFullLifeTime;
+        }
+        [DllImport("kernel32.dll")]
+        public static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS sps);
+
+        public static readonly Guid GUID_VIDEO_SUBGROUP = new Guid("7516b95f-f776-4464-8c53-06167f40cc99");
+        public static readonly Guid GUID_VIDEO_BRIGHTNESS = new Guid("aded5e82-b909-4619-9949-f5d71dac0bcb");
 
         [StructLayout(LayoutKind.Sequential)]
         public struct POINT { public int X; public int Y; }
@@ -703,36 +734,100 @@ namespace diode
             catch { return false; }
         }
 
+        private static readonly object wmiWriteLock = new object();
+        private static long lastWmiWriteTick = 0;
+        private const long WmiMinWriteGapMs = 200;
+
+        private static bool SetPowerSchemeBrightness(int percent)
+        {
+            uint target = (uint)Math.Max(0, Math.Min(100, percent));
+            IntPtr pGuid = IntPtr.Zero;
+            try
+            {
+                if (Native.PowerGetActiveScheme(IntPtr.Zero, out pGuid) != 0 || pGuid == IntPtr.Zero)
+                    return false;
+                Guid scheme = (Guid)Marshal.PtrToStructure(pGuid, typeof(Guid));
+                Guid sub = Native.GUID_VIDEO_SUBGROUP;
+                Guid setting = Native.GUID_VIDEO_BRIGHTNESS;
+
+                Native.SYSTEM_POWER_STATUS sps;
+                bool onBattery = Native.GetSystemPowerStatus(out sps) && sps.ACLineStatus == 0;
+
+                uint curVal = 0;
+                uint readRc = onBattery
+                    ? Native.PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, out curVal)
+                    : Native.PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, out curVal);
+                if (readRc == 0 && curVal == target)
+                {
+                    uint nudge = target > 0 ? target - 1 : 1;
+                    uint nrc = onBattery
+                        ? Native.PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, nudge)
+                        : Native.PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, nudge);
+                    if (nrc == 0) Native.PowerSetActiveScheme(IntPtr.Zero, ref scheme);
+                }
+
+                uint writeRc = onBattery
+                    ? Native.PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, target)
+                    : Native.PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, target);
+                if (writeRc != 0) return false;
+                return Native.PowerSetActiveScheme(IntPtr.Zero, ref scheme) == 0;
+            }
+            catch { return false; }
+            finally
+            {
+                if (pGuid != IntPtr.Zero) Native.LocalFree(pGuid);
+            }
+        }
+
         public bool SetWmiBrightness(MonItem m, int percent, bool forceFirst)
         {
             if (!Platform.IsWindows) return false;
-            try
+            lock (wmiWriteLock)
             {
-                using (ManagementObjectSearcher s = new ManagementObjectSearcher("root\\WMI", "SELECT * FROM WmiMonitorBrightnessMethods"))
-                using (ManagementObjectCollection col = s.Get())
+                long freq = System.Diagnostics.Stopwatch.Frequency;
+                if (lastWmiWriteTick != 0 && freq > 0)
                 {
-                    foreach (ManagementBaseObject item in col)
+                    long elapsedMs = (System.Diagnostics.Stopwatch.GetTimestamp() - lastWmiWriteTick) * 1000L / freq;
+                    if (elapsedMs >= 0 && elapsedMs < WmiMinWriteGapMs)
+                        Thread.Sleep((int)(WmiMinWriteGapMs - elapsedMs));
+                }
+
+                // 优先走 Windows 电源管理器官方 API（与系统亮度滑块一致，避免 AMD/Win11 下 WmiSetBrightness 背光不同步）
+                if (SetPowerSchemeBrightness(percent))
+                {
+                    lastWmiWriteTick = System.Diagnostics.Stopwatch.GetTimestamp();
+                    return true;
+                }
+
+                try
+                {
+                    using (ManagementObjectSearcher s = new ManagementObjectSearcher("root\\WMI", "SELECT * FROM WmiMonitorBrightnessMethods"))
+                    using (ManagementObjectCollection col = s.Get())
                     {
-                        using (ManagementObject mo = item as ManagementObject)
+                        foreach (ManagementBaseObject item in col)
                         {
-                            if (mo == null) continue;
-                            string inst = Convert.ToString(mo["InstanceName"]);
-                            if (string.IsNullOrEmpty(inst)) continue;
-                            string key = Bright.HardwareId(inst);
-                            bool match = key.Length > 0 && key.Equals(Bright.HardwareId(m.InstancePath), StringComparison.OrdinalIgnoreCase);
-                            if (!match && !forceFirst) continue;
-                            using (ManagementBaseObject inParams = mo.GetMethodParameters("WmiSetBrightness"))
+                            using (ManagementObject mo = item as ManagementObject)
                             {
-                                inParams["Timeout"] = (uint)0;
-                                inParams["Brightness"] = (byte)Math.Max(0, Math.Min(100, percent));
-                                mo.InvokeMethod("WmiSetBrightness", inParams, null);
+                                if (mo == null) continue;
+                                string inst = Convert.ToString(mo["InstanceName"]);
+                                if (string.IsNullOrEmpty(inst)) continue;
+                                string key = Bright.HardwareId(inst);
+                                bool match = key.Length > 0 && key.Equals(Bright.HardwareId(m.InstancePath), StringComparison.OrdinalIgnoreCase);
+                                if (!match && !forceFirst) continue;
+                                using (ManagementBaseObject inParams = mo.GetMethodParameters("WmiSetBrightness"))
+                                {
+                                    inParams["Timeout"] = (uint)int.MaxValue;
+                                    inParams["Brightness"] = (byte)Math.Max(0, Math.Min(100, percent));
+                                    mo.InvokeMethod("WmiSetBrightness", inParams, null);
+                                    lastWmiWriteTick = System.Diagnostics.Stopwatch.GetTimestamp();
+                                }
+                                return true;
                             }
-                            return true;
                         }
                     }
                 }
+                catch { }
             }
-            catch { }
             return false;
         }
 
@@ -1026,6 +1121,29 @@ namespace diode
             {
                 Backend.Release(mons);
             }
+        }
+
+        // 闭环校验：若 Windows ACPI/WMI 延迟提交把目标亮度覆盖回旧值，自动补写一次
+        public static bool VerifyAndReapplyWmi(int targetPercent)
+        {
+            bool reapplied = false;
+            List<MonItem> mons = Backend.Enumerate();
+            try
+            {
+                foreach (MonItem m in mons)
+                {
+                    if (!m.Ddc && m.Wmi && Math.Abs((int)m.Cur - targetPercent) > 2)
+                    {
+                        if (Backend.SetWmiBrightness(m, targetPercent, m.WmiFallback))
+                            reapplied = true;
+                    }
+                }
+            }
+            finally
+            {
+                Backend.Release(mons);
+            }
+            return reapplied;
         }
 
         public static ApplyResult SetAll(int percent, Config cfg)
@@ -2091,6 +2209,8 @@ namespace diode
         private bool hasPending = false;
         private string pendingMode = null;
         private int pendingPercent = 0;
+        private int actionSeq = 0;
+        private volatile bool exiting = false;
         private const long HardwareSettleMs = 1500;
         private bool hotKeyOk = false;
         private string hotKeyError = "";
@@ -2469,6 +2589,7 @@ namespace diode
         {
             lock (sync)
             {
+                actionSeq++;
                 if (busy)
                 {
                     hasPending = true;
@@ -2573,8 +2694,10 @@ namespace diode
                 Config c = GetConfig();
                 bool prevDark;
                 bool trustHw;
+                int mySeq;
                 lock (sync)
                 {
+                    mySeq = ++actionSeq;
                     prevDark = isDark;
                     trustHw = ShouldTrustHardwareReadback();
                 }
@@ -2590,6 +2713,12 @@ namespace diode
                     isDark = res.IsDark;
                     hasApplied = true;
                     lastActionTick = System.Diagnostics.Stopwatch.GetTimestamp();
+                }
+
+                if (res.WmiCount > 0)
+                {
+                    int targetPct = res.TargetPercent;
+                    ThreadPool.QueueUserWorkItem(delegate { VerifyWmiSettled(mySeq, targetPct); });
                 }
 
                 if (form != null && !form.IsDisposed)
@@ -2699,6 +2828,28 @@ namespace diode
             return new IpcResponse(2, "unknown command: " + cmd + "\n");
         }
 
+        private void VerifyWmiSettled(int seq, int targetPercent)
+        {
+            int[] delays = new int[] { 380, 420 };
+            for (int i = 0; i < delays.Length; i++)
+            {
+                Thread.Sleep(delays[i]);
+                lock (sync)
+                {
+                    if (exiting || actionSeq != seq || hasPending || busy) return;
+                }
+                bool reapplied = false;
+                try { reapplied = Bright.VerifyAndReapplyWmi(targetPercent); }
+                catch { return; }
+                if (!reapplied) return;
+                lock (sync)
+                {
+                    if (actionSeq == seq)
+                        lastActionTick = System.Diagnostics.Stopwatch.GetTimestamp();
+                }
+            }
+        }
+
         private void OnSessionEnding(object sender, SessionEndingEventArgs e)
         {
             CleanupHardwareState();
@@ -2796,6 +2947,7 @@ namespace diode
 
         private void Exit()
         {
+            exiting = true;
             try { SystemEvents.SessionEnding -= OnSessionEnding; } catch { }
             try { SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }
             if (ipcServer != null) { ipcServer.Dispose(); ipcServer = null; }

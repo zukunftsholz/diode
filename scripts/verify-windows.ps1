@@ -20,8 +20,8 @@ if (-not (Test-Path $ExePath)) {
 
 $exeSize = (Get-Item $ExePath).Length
 Write-Host "[1/6] Binary size: $exeSize bytes ($([math]::Round($exeSize / 1KB, 2)) KiB)"
-if ($exeSize -ge 96KB) {
-    throw "体积异常偏大：$exeSize bytes（预期 < 96 KiB）"
+if ($exeSize -ge 90KB) {
+    throw "体积异常偏大：$exeSize bytes（预期 < 90 KiB）"
 }
 
 function Invoke-Diode([string[]]$ArgsList) {

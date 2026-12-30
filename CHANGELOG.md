@@ -5,6 +5,27 @@ All notable changes to diode are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-30
+
+Fixed Windows 11 + AMD Radeon internal-display physical backlight desync and shrunk the binary to `83.0 KiB`.
+
+### Fixed
+
+- Switched internal-display brightness control to the official Windows Power Manager API (`powrprof.dll`:
+  `PowerGetActiveScheme` + `PowerWriteACValueIndex`/`PowerWriteDCValueIndex` + `PowerSetActiveScheme`, with
+  a 1-step nudge when the power-scheme index already matches the target) so the physical backlight stays
+  in sync with the Windows 11 brightness slider. Keeps `WmiSetBrightness(Timeout=int.MaxValue)` as fallback.
+- Added 200ms WMI write pacing (`wmiWriteLock`) and closed-loop post-settle verification
+  (`Bright.VerifyAndReapplyWmi` at 380ms / 420ms, yielding to any newer user trigger or exit).
+- Added unit test #17 covering bounced WMI brightness recovery.
+
+### Changed
+
+- Re-engineered `assets/diode.ico` (`24,626 B` → **`15,103 B`**, **-38.7%** vs v0.1.1): luminance-sorted
+  palettes with `min(None, Adaptive)` zlib-9 IDAT, `16/24` 32bpp DIB, `32` lossless RGBA PNG-in-ICO,
+  `48` 256-color indexed PNG, and `256` 128-color indexed PNG (`assets/logo.png` unchanged truecolor RGBA).
+- Binary shrunk from `91,648 B` (89.5 KiB) to **`84,992 B` (83.0 KiB, -78.9% vs v0.0.1)**.
+
 ## [0.1.1] - 2026-12-30
 
 Reliability fix for intermittent no-op cycles when toggling brightness rapidly.

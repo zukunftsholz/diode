@@ -120,7 +120,7 @@ def verify_png_bytes(data, expected_w, expected_h, label, expected_color_type=No
 def verify_ico():
     assert not os.path.exists(DUP_ICO_PATH), f"Duplicate ICO should not exist: {DUP_ICO_PATH}"
     data = open(ICO_PATH, "rb").read()
-    assert len(data) < 28 * 1024, f"assets/diode.ico too large: {len(data)} bytes"
+    assert len(data) < 18 * 1024, f"assets/diode.ico too large: {len(data)} bytes"
     reserved, itype, count = struct.unpack_from("<HHH", data, 0)
     assert reserved == 0 and itype == 1, "Invalid ICO header"
     assert count == 5, f"Expected 5 icon entries, got {count}"
@@ -137,11 +137,11 @@ def verify_ico():
         actual_sizes.append(w)
         entry = data[off : off + sz]
         assert len(entry) == sz, f"Truncated icon entry for {w}x{h}"
-        if w == 256:
-            verify_png_bytes(entry, 256, 256, "ICO 256x256 PNG(IDX)", expected_color_type=3)
+        if w in (48, 256):
+            verify_png_bytes(entry, w, h, f"ICO {w}x{h} PNG(IDX)", expected_color_type=3)
             print(f"  - {w:3d}x{h:<3d} PNG(IDX)  {sz:6d} B (CRCs, PLTE+tRNS & transparent corners OK)")
-        elif w == 48:
-            verify_png_bytes(entry, 48, 48, "ICO 48x48 PNG(RGBA)", expected_color_type=6)
+        elif w == 32:
+            verify_png_bytes(entry, w, h, f"ICO {w}x{h} PNG(RGBA)", expected_color_type=6)
             print(f"  - {w:3d}x{h:<3d} PNG(RGBA) {sz:6d} B (CRCs & transparent corners OK)")
         else:
             hdr_sz, dw, dh, dplanes, dbpp = struct.unpack_from("<IiiHH", entry, 0)
@@ -183,7 +183,7 @@ def verify_exe():
         if name == ".rsrc":
             rsrc_blob = data[rptr : rptr + rsz]
 
-    assert total < 90 * 1024, f"diode.exe exceeds 90 KiB budget: {total} bytes"
+    assert total < 88 * 1024, f"diode.exe exceeds 88 KiB budget: {total} bytes"
     assert b"PerMonitorV2" in rsrc_blob, "PerMonitorV2 manifest missing from .rsrc"
     assert b"\x89PNG\r\n\x1a\n" in rsrc_blob, "PNG-in-ICO data missing from .rsrc"
     print("  - .rsrc checks: PerMonitorV2 manifest present, PNG-in-ICO present")

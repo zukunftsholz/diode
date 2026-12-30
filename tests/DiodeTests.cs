@@ -602,6 +602,32 @@ internal static class DiodeTests
             Assert(r3.IsDark, "third toggle sets IsDark=true");
         });
 
+        Run("17. Bright.VerifyAndReapplyWmi heals bounced WMI brightness and skips when settled", delegate
+        {
+            FakeBackend fb; FakeBlackout bo;
+            Reset(out fb, out bo);
+            MonItem wmi = new MonItem();
+            wmi.DeviceName = @"\\.\DISPLAY1";
+            wmi.Wmi = true;
+            wmi.Cur = 0;
+            wmi.Min = 0;
+            wmi.Max = 100;
+            fb.Monitors.Add(wmi);
+            int calls = 0;
+            int lastWmi = -1;
+            fb.OnSetWmi = delegate(MonItem m, int p, bool f) { calls++; lastWmi = p; return true; };
+
+            bool healed = Bright.VerifyAndReapplyWmi(100);
+            Assert(healed, "bounced WMI=0 when target=100 should trigger reapply");
+            AssertEq(1, calls, "reapply called exactly once");
+            AssertEq(100, lastWmi, "reapply sets WMI=100");
+
+            wmi.Cur = 100;
+            bool healed2 = Bright.VerifyAndReapplyWmi(100);
+            Assert(!healed2, "settled WMI=100 should not trigger reapply");
+            AssertEq(1, calls, "no extra WMI write when settled");
+        });
+
         Console.WriteLine();
         Console.WriteLine("Summary: " + passed + " passed, " + failed + " failed");
         return failed == 0 ? 0 : 1;

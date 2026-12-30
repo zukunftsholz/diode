@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # diode.ico / logo.png 生成器：纯 Python 标准库（无第三方依赖）
-# 4x4 超采样 SDF + 预乘 Alpha 合成 + 自适应滤波 PNG-in-ICO（256px）+ 32bpp DIB（16/24/32/48px）
+# 4x4 超采样 SDF + 预乘 Alpha 合成 + 32bpp DIB（16/24px）+ 排序调色板/最优滤波 PNG-in-ICO（32/48/256px）
 import math
 import os
 import struct
@@ -285,9 +285,10 @@ def _median_cut_palette(pix, max_opaque=255):
     return pal
 
 
-def encode_indexed_png(pix, w, h):
-    # 8-bit 索引 PNG（color type 3）：索引 0 固定全透明 (0,0,0,0)，最多 255 个非透明调色板色
-    pal = _median_cut_palette(pix, 255)
+def encode_indexed_png(pix, w, h, max_opaque=255):
+    # 8-bit 索引 PNG（color type 3）：索引 0 固定全透明 (0,0,0,0)，按 (alpha, 亮度) 排序以提升压缩率
+    pal = _median_cut_palette(pix, max_opaque)
+    pal = [pal[0]] + sorted(pal[1:], key=lambda c: (c[3], c[0] * 299 + c[1] * 587 + c[2] * 114))
     cache = {(0, 0, 0, 0): 0}
     idxs = bytearray(len(pix))
     for k, p in enumerate(pix):
@@ -314,7 +315,9 @@ def encode_indexed_png(pix, w, h):
         idxs[k] = found
 
     row_bytes_list = [bytes(idxs[j * w : (j + 1) * w]) for j in range(h)]
-    raw = _adaptive_filter_rows(row_bytes_list, 1)
+    raw_none = b''.join(b'\x00' + r for r in row_bytes_list)
+    raw_adap = _adaptive_filter_rows(row_bytes_list, 1)
+    best_idat = min(zlib.compress(raw_none, 9), zlib.compress(raw_adap, 9), key=len)
     plte = b''.join(bytes((r, g, b)) for r, g, b, _a in pal)
     trns = bytes(a for _r, _g, _b, a in pal).rstrip(b'\xff')
 
@@ -323,7 +326,7 @@ def encode_indexed_png(pix, w, h):
     png += _png_chunk(b'PLTE', plte)
     if trns:
         png += _png_chunk(b'tRNS', trns)
-    png += _png_chunk(b'IDAT', zlib.compress(raw, 9))
+    png += _png_chunk(b'IDAT', best_idat)
     png += _png_chunk(b'IEND', b'')
     return png
 
@@ -354,10 +357,10 @@ def main():
     assets_dir = os.path.normpath(os.path.join(here, '..', 'assets'))
     os.makedirs(assets_dir, exist_ok=True)
 
-    # 微软推荐 5 档尺寸：
-    #   16/24/32 使用 32bpp DIB 保全旧工具兼容
-    #   48 使用 RGBA PNG-in-ICO
-    #   256 在 ICO 内使用 256 色索引 PNG（PLTE+tRNS）进一步瘦身；assets/logo.png 保持真彩 RGBA
+    # 微软推荐 5 档尺寸（Vista+ 原生支持 PNG-in-ICO）：
+    #   16/24 使用 32bpp DIB 保全旧工具兼容
+    #   32 使用无损 RGBA PNG-in-ICO
+    #   48 使用 256 色排序调色板索引 PNG；256 使用 128 色排序调色板索引 PNG（assets/logo.png 保持真彩 RGBA）
     sizes = [16, 24, 32, 48, 256]
     entries = []
     logo_png = None
@@ -365,8 +368,10 @@ def main():
         pix = render(s)
         if s == 256:
             logo_png = encode_png(pix, s, s)
-            entries.append((s, encode_indexed_png(pix, s, s), 'PNG(IDX)'))
+            entries.append((s, encode_indexed_png(pix, s, s, 127), 'PNG(IDX)'))
         elif s == 48:
+            entries.append((s, encode_indexed_png(pix, s, s, 255), 'PNG(IDX)'))
+        elif s == 32:
             entries.append((s, encode_png(pix, s, s), 'PNG(RGBA)'))
         else:
             entries.append((s, to_dib(pix, s, s), 'DIB'))
